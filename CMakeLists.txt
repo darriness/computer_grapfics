@@ -16,7 +16,7 @@ elseif(WIN32)
 	else()
 		target_link_options(${PROJECT_NAME} PRIVATE -static-libgcc -static-libstdc++)
 		target_compile_options(${PROJECT_NAME} PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
-		target_link_options(${PROJECT_NAME} PRIVATE -mwindows)
+		# target_link_options(${PROJECT_NAME} PRIVATE -mwindows)
 	endif()
 	target_compile_definitions(${PROJECT_NAME} PRIVATE -D_USE_MATH_DEFINES)
 else()
@@ -114,6 +114,8 @@ if(GLSLC_FOUND)
 
 	compile_shader(main.vert)
 	compile_shader(main.frag)
+
+	compile_shader(shadowmapping.vert)
 
 	compile_shader(unlit.vert)
 	compile_shader(unlit.frag)

@@ -23,6 +23,9 @@ struct Context {
 	VkExtent2D swapchain_extent;
 
 	VkRenderPass render_pass;
+
+	PFN_vkCmdBeginRendering cmdBeginRendering = nullptr;
+	PFN_vkCmdEndRendering cmdEndRendering = nullptr;
 };
 
 struct FrameData {

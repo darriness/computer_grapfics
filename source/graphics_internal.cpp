@@ -389,9 +389,18 @@ Context context;
 bool initialize(GLFWwindow* const window) {
 	vkb::InstanceBuilder ib;
 
-	auto ibr = ib.require_api_version(VK_MAKE_VERSION(1, 1, 0))
+	auto ibr = ib.require_api_version(VK_MAKE_VERSION(1, 3, 0))
 				 .request_validation_layers()
 				 .build();
+	if (!ibr) {
+		ibr = ib.require_api_version(VK_MAKE_VERSION(1, 1, 0))
+				.request_validation_layers()
+				.build();
+	}
+	if (!ibr) {
+		std::cerr << "Failed to create Vulkan instance: " << ibr.error().message() << '\n';
+		return false;
+	}
 
 	auto vkb_instance = ibr.value();
 	vk_instance = vkb_instance.instance;
@@ -404,17 +413,76 @@ bool initialize(GLFWwindow* const window) {
 		return false;
 	}
 
-	vkb::PhysicalDeviceSelector pds(vkb_instance, vk_surface);
+	// Попытка 1: Vulkan 1.3 core Dynamic Rendering
+	VkPhysicalDeviceVulkan13Features vk13_features = {
+		.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
+		.dynamicRendering = VK_TRUE,
+	};
 
-	auto pds_result = pds.prefer_gpu_device_type(vkb::PreferredDeviceType::discrete)
-						 .require_present()
-						 .select();
+	vkb::PhysicalDeviceSelector pds13(vkb_instance, vk_surface);
+	auto pds_result = pds13.prefer_gpu_device_type(vkb::PreferredDeviceType::discrete)
+						   .set_minimum_version(1, 3)
+						   .set_required_features_13(vk13_features)
+						   .require_present()
+						   .select();
+
+	// Попытка 2: Vulkan 1.2 + расширение VK_KHR_dynamic_rendering
 	if (!pds_result) {
-		std::cerr << pds_result.error().message() << '\n';
+		VkPhysicalDeviceDynamicRenderingFeaturesKHR dyn_features = {
+			.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES_KHR,
+			.dynamicRendering = VK_TRUE,
+		};
+		vkb::PhysicalDeviceSelector pds12(vkb_instance, vk_surface);
+		pds_result = pds12.prefer_gpu_device_type(vkb::PreferredDeviceType::discrete)
+						  .set_minimum_version(1, 2)
+						  .add_required_extension(VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME)
+						  .add_required_extension_features(dyn_features)
+						  .require_present()
+						  .select();
+	}
+
+	// Попытка 3: Vulkan 1.1 + VK_KHR_dynamic_rendering и его зависимости
+	if (!pds_result) {
+		VkPhysicalDeviceDynamicRenderingFeaturesKHR dyn_features = {
+			.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES_KHR,
+			.dynamicRendering = VK_TRUE,
+		};
+		vkb::PhysicalDeviceSelector pds11(vkb_instance, vk_surface);
+		pds_result = pds11.prefer_gpu_device_type(vkb::PreferredDeviceType::discrete)
+						  .set_minimum_version(1, 1)
+						  .add_required_extension(VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME)
+						  .add_required_extension(VK_KHR_DEPTH_STENCIL_RESOLVE_EXTENSION_NAME)
+						  .add_required_extension(VK_KHR_CREATE_RENDERPASS_2_EXTENSION_NAME)
+						  .add_required_extension(VK_KHR_MULTIVIEW_EXTENSION_NAME)
+						  .add_required_extension(VK_KHR_MAINTENANCE2_EXTENSION_NAME)
+						  .add_required_extension_features(dyn_features)
+						  .require_present()
+						  .select();
+	}
+
+	if (!pds_result) {
+		std::cerr << "GPU selection failed: " << pds_result.error().message() << '\n';
+		uint32_t gpuCount = 0;
+		vkEnumeratePhysicalDevices(vk_instance, &gpuCount, nullptr);
+		std::vector<VkPhysicalDevice> gpus(gpuCount);
+		vkEnumeratePhysicalDevices(vk_instance, &gpuCount, gpus.data());
+		for (auto gpu : gpus) {
+			VkPhysicalDeviceProperties props{};
+			vkGetPhysicalDeviceProperties(gpu, &props);
+			std::cerr << "Found GPU: " << props.deviceName
+					  << " | Vulkan API: "
+					  << VK_API_VERSION_MAJOR(props.apiVersion) << "."
+					  << VK_API_VERSION_MINOR(props.apiVersion) << "."
+					  << VK_API_VERSION_PATCH(props.apiVersion) << '\n';
+		}
 		return false;
 	}
 
 	auto vkb_physical_device = pds_result.value();
+	std::cout << "Using GPU: " << vkb_physical_device.properties.deviceName
+			  << " (Vulkan "
+			  << VK_API_VERSION_MAJOR(vkb_physical_device.properties.apiVersion) << "."
+			  << VK_API_VERSION_MINOR(vkb_physical_device.properties.apiVersion) << ")\n";
 
 	vk_depth_buffer_format = selectDepthFormat(vkb_physical_device.physical_device);
 	if (vk_depth_buffer_format == VK_FORMAT_UNDEFINED) {
@@ -434,6 +502,25 @@ bool initialize(GLFWwindow* const window) {
 
 	context.physical_device = vkb_device.physical_device;
 	context.device = vkb_device.device;
+
+	context.cmdBeginRendering = reinterpret_cast<PFN_vkCmdBeginRendering>(
+		vkGetDeviceProcAddr(context.device, "vkCmdBeginRendering"));
+	if (!context.cmdBeginRendering) {
+		context.cmdBeginRendering = reinterpret_cast<PFN_vkCmdBeginRendering>(
+			vkGetDeviceProcAddr(context.device, "vkCmdBeginRenderingKHR"));
+	}
+
+	context.cmdEndRendering = reinterpret_cast<PFN_vkCmdEndRendering>(
+		vkGetDeviceProcAddr(context.device, "vkCmdEndRendering"));
+	if (!context.cmdEndRendering) {
+		context.cmdEndRendering = reinterpret_cast<PFN_vkCmdEndRendering>(
+			vkGetDeviceProcAddr(context.device, "vkCmdEndRenderingKHR"));
+	}
+
+	if (!context.cmdBeginRendering || !context.cmdEndRendering) {
+		std::cerr << "Failed to load vkCmdBeginRendering / vkCmdEndRendering\n";
+		return false;
+	}
 
 	if (auto result = vkb_device.get_queue(vkb::QueueType::graphics); result) {
 		context.graphics_queue = result.value();

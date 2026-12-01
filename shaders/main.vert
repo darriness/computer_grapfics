@@ -22,8 +22,10 @@ layout(std430, set = 0, binding = 2) buffer SpotLights {
     SpotLight spot_lights[];
 };
 
-layout(set = 0, binding = 0) uniform SceneUniforms {
+layout(std140, set = 0, binding = 0) uniform SceneUniforms {
     mat4 view_projection;
+    mat4 dir_shadow_proj;
+    mat4 spot_shadow_proj;
     vec4 camera_position;
     vec4 dir_light_direction;
     vec4 dir_light_color;
@@ -32,7 +34,7 @@ layout(set = 0, binding = 0) uniform SceneUniforms {
     int spot_light_count;
 } scene;
 
-layout(set = 1, binding = 0) uniform ModelUniforms {
+layout(std140, set = 1, binding = 0) uniform ModelUniforms {
     mat4 model;
     vec4 albedo;
     vec4 specular;
@@ -46,14 +48,19 @@ layout(location = 2) in vec2 inUV;
 layout(location = 0) out vec3 fragWorldPos;
 layout(location = 1) out vec3 fragNormal;
 layout(location = 2) out vec2 fragUV;
+layout(location = 3) out vec4 fragDirShadowPos;
+layout(location = 4) out vec4 fragSpotShadowPos;
 
 void main() {
     vec4 worldPos = model.model * vec4(inPosition, 1.0);
     fragWorldPos = worldPos.xyz;
-    
+
     mat3 normalMatrix = transpose(inverse(mat3(model.model)));
     fragNormal = normalize(normalMatrix * inNormal);
     fragUV = inUV;
-    
+
+    fragDirShadowPos = scene.dir_shadow_proj * worldPos;
+    fragSpotShadowPos = scene.spot_shadow_proj * worldPos;
+
     gl_Position = scene.view_projection * worldPos;
 }
